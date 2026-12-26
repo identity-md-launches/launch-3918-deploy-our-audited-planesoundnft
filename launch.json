@@ -1,0 +1,18 @@
+{
+  "kind": "evm_contracts",
+  "contracts": [
+    {
+      "contract": "PlaneSoundNFT",
+      "constructorArgs": []
+    },
+    {
+      "contract": "PlaneSoundBinder",
+      "constructorArgs": [
+        "$contract:PlaneSoundNFT",
+        "0x90066f1ad63fee0d9240b4aad0df456fcc8697e0",
+        "0x96f6763d41298f8e4cc7f7a30e8f54c8c30c0df5"
+      ]
+    }
+  ],
+  "notes": "PlaneSoundNFT mints up to 10,000 unique Tiled Planes Sound World editions (PLNSND) and credits each 0.005 ETH mint fee to the immutable treasury. PlaneSoundBinder lets owners of PlaneArtNFT and PlaneLevelCascade on Ethereum mainnet bind a Sound World to their plane. Each 0.001 ETH binding fee credits 80% to the current Sound World holder, 10% to the original composer and the balance to the treasury. Recipients withdraw their earnings."
+}

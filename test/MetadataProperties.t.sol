@@ -14,6 +14,20 @@ contract MetadataPropertiesTest is RecipeGenerator {
         _assertMetadata(_mint(w), w);
     }
 
+    function testEveryPulseCountOnTheDecodedCard() public {
+        Sound.SoundWorldInput memory w = _world(7);
+        int8[7] memory rotations = [int8(-120), -119, -13, -1, 0, 13, 120];
+        for (uint8 pass; pass < 2; ++pass) {
+            for (uint8 i; i < 7; ++i) {
+                w.layers[i].pulses = 6 * pass + i;
+                w.layers[i].rotation = rotations[i];
+                w.layers[i].voice = 6 - i;
+                w.layers[i].muted = i % 2 == pass;
+            }
+            _assertMetadata(_mint(w), w);
+        }
+    }
+
     function testDecimalBoundariesAndSmallNegativeFractions() public {
         uint16[7] memory speed = [uint16(250), 251, 999, 1000, 1001, 3999, 4000];
         uint16[7] memory gain = [uint16(0), 1, 9, 10, 99, 1000, 3500];
@@ -135,7 +149,7 @@ contract MetadataPropertiesTest is RecipeGenerator {
             assertEq(pans[i], w.layers[i].panBps);
             assertEq(durations[i], int256(uint256(w.layers[i].durationCentiBeats)));
         }
-        _assertSVG(vm.parseJsonString(json, ".image"), w.layers);
+        _assertSVG(vm.parseJsonString(json, ".image"), id, w.layers);
     }
 
     function _assertLayers(string memory json, Sound.SoundLayer[] memory layers) private view {
@@ -197,7 +211,7 @@ contract MetadataPropertiesTest is RecipeGenerator {
         }
     }
 
-    function _assertSVG(string memory image, Sound.SoundLayer[] memory layers) private {
+    function _assertSVG(string memory image, uint256 id, Sound.SoundLayer[] memory layers) private {
         assertEq(vm.indexOf(image, SVG_PREFIX), 0);
         string memory encoded = _suffix(image, bytes(SVG_PREFIX).length);
         string memory svg = string(_decodeBase64(encoded));
@@ -205,19 +219,47 @@ contract MetadataPropertiesTest is RecipeGenerator {
         assertEq(vm.indexOf(svg, "<svg "), 0, "image is not a single base64 SVG");
         assertTrue(vm.contains(svg, "</svg>"));
         assertFalse(vm.contains(svg, "<script"));
+        assertTrue(vm.contains(svg, string.concat("SOUND / ", vm.toString(id), "</text>")));
+        string[7] memory colors = ["75F4D3", "FFD47D", "FDA284", "FF80B7", "C4ABFF", "88B6FF", "CAED80"];
         uint256 hits;
         for (uint256 i; i < layers.length; ++i) {
             hits += layers[i].pulses;
             string memory radius = vm.toString(204 - 24 * i);
+            string memory group = string.concat(
+                '<g fill="#',
+                colors[layers[i].voice],
+                layers[i].muted ? '" opacity=".32">' : '">',
+                '<circle r="',
+                radius,
+                '"'
+            );
+            assertTrue(vm.contains(svg, group), "voice color or mute applied to wrong ring");
+            bool[12] memory expected = _hitPositions(layers[i]);
             for (uint256 beat; beat < 12; ++beat) {
                 // Every position must occur once, regardless of rotation or pulse count.
                 string memory marker =
                     string.concat('<circle transform="rotate(', vm.toString(beat * 30), ')" cy="-', radius, '"');
                 assertEq(vm.split(svg, marker).length - 1, 1);
+                assertTrue(
+                    vm.contains(svg, string.concat(marker, expected[beat] ? ' r="8"' : ' r="2"')),
+                    "wrong hit or rest at this rotation"
+                );
             }
         }
         assertEq(vm.split(svg, ' r="8"').length - 1, hits);
         assertEq(vm.split(svg, ' r="2"').length - 1, 12 * layers.length - hits);
+    }
+
+    // Enumerate evenly spaced hits instead of using the renderer's per-beat accumulator.
+    // Hit k falls on the first beat at or after 12*k/pulses, then rotates clockwise.
+    function _hitPositions(Sound.SoundLayer memory layer) private pure returns (bool[12] memory hits) {
+        uint256 pulses = layer.pulses;
+        for (uint256 k; k < pulses; ++k) {
+            uint256 unrotated = (12 * k + pulses - 1) / pulses;
+            int256 position = (int256(unrotated) + layer.rotation) % 12;
+            if (position < 0) position += 12;
+            hits[uint256(position)] = true;
+        }
     }
 
     function _suffix(string memory input, uint256 start) private pure returns (string memory) {

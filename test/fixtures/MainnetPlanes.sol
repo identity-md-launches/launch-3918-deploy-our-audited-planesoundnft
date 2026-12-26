@@ -15,6 +15,10 @@ abstract contract MainnetPlanes is Test {
         vm.chainId(1);
         vm.etch(address(art), PlaneRuntime.art());
         vm.etch(address(level), PlaneRuntime.cascade());
+        _checkCollectionCode();
+    }
+
+    function _checkCollectionCode() internal view {
         assertEq(address(art).codehash, 0xf3932fee2e2fc8399cbdc9cb66730d468002713dc8a17e16478b8497755131e9);
         assertEq(address(level).codehash, 0x5ec22e49d4a76bc5aeae24277ea8f9f70024c6f75fbf38f7eb5229983927cb05);
         assertTrue(art.supportsInterface(type(IERC721).interfaceId));

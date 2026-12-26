@@ -25,7 +25,7 @@ contract SoundWorldInvariantTest is MainnetPlanes {
         handler.bind(false, 1, 1);
         handler.bind(true, 6, 6);
 
-        bytes4[] memory selectors = new bytes4[](10);
+        bytes4[] memory selectors = new bytes4[](12);
         selectors[0] = handler.mint.selector;
         selectors[1] = handler.transferSound.selector;
         selectors[2] = handler.transferPlane.selector;
@@ -36,6 +36,8 @@ contract SoundWorldInvariantTest is MainnetPlanes {
         selectors[7] = handler.unauthorizedPlaneEdit.selector;
         selectors[8] = handler.wrongFee.selector;
         selectors[9] = handler.forceETH.selector;
+        selectors[10] = handler.toggleSoundOperator.selector;
+        selectors[11] = handler.transferAsOperator.selector;
         targetContract(address(handler));
         targetSelector(FuzzSelector(address(handler), selectors));
     }
@@ -55,6 +57,7 @@ contract SoundWorldInvariantTest is MainnetPlanes {
         uint256 earned;
         for (uint256 i; i < 6; ++i) {
             address actor = handler.actors(i);
+            assertEq(actor.balance, handler.expectedWalletBalance(actor), "wallet != initial ETH - fees + claims");
             uint256 mintCredit = handler.expectedMintCredit(actor);
             uint256 bindCredit = handler.expectedBindCredit(actor);
             assertEq(sound.pendingWithdrawals(actor), mintCredit, "wrong mint creditor");
@@ -84,6 +87,11 @@ contract SoundWorldInvariantTest is MainnetPlanes {
         uint256 balances;
         for (uint256 i; i < 6; ++i) {
             address actor = handler.actors(i);
+            assertEq(
+                sound.isApprovedForAll(actor, handler.operatorFor(actor)),
+                handler.operatorEnabled(actor),
+                "operator permission changed without owner action"
+            );
             assertEq(sound.balanceOf(actor), handler.expectedSoundBalance(actor), "owner balance");
             balances += sound.balanceOf(actor);
         }
@@ -115,6 +123,32 @@ contract SoundWorldInvariantTest is MainnetPlanes {
         invariant_ledgersSupplyRecipesAndBindingsMatchIndependentModel();
         assertEq(address(sound).balance, handler.mintSurplus(), "mint creditor cannot exit");
         assertEq(address(binder).balance, handler.bindSurplus(), "bind creditor cannot exit");
+    }
+
+    function testOperatorGrantCoversLaterMintsButNeverRedirectsFees() public {
+        address composer = handler.actors(0);
+        address operator = handler.actors(1);
+        address buyer = handler.actors(2);
+        handler.toggleSoundOperator(1);
+        handler.mint(0, 100);
+        handler.transferAsOperator(1, 2);
+        handler.transferAsOperator(7, 5); // Later mint delivered to an ERC-721 receiver.
+        assertEq(sound.ownerOf(7), address(handler.receiver()));
+        handler.bind(false, 1, 1);
+        assertEq(binder.pendingWithdrawals(buyer), 0.0008 ether);
+        assertEq(binder.pendingWithdrawals(operator), 0);
+        invariant_ledgersSupplyRecipesAndBindingsMatchIndependentModel();
+
+        handler.transferSound(1, 0, false);
+        handler.toggleSoundOperator(1); // Revoke the original grant after the return.
+        handler.transferAsOperator(1, 3);
+        handler.bind(true, 1, 1);
+        assertEq(handler.rejectedCalls(), 1);
+        assertEq(sound.ownerOf(1), composer);
+        assertEq(binder.pendingWithdrawals(composer), 0.0019 ether);
+        assertEq(binder.pendingWithdrawals(buyer), 0.0008 ether);
+        assertEq(binder.pendingWithdrawals(operator), 0);
+        afterInvariant();
     }
 
     function testHandlerExercisesRejectionsAliasingTransfersDonationsAndDrain() public {

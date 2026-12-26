@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {MainnetPlanes} from "../fixtures/MainnetPlanes.sol";
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
+import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {PlaneSoundNFT as Sound} from "src/PlaneSoundNFT.sol";
 import {PlaneSoundBinder as Binder} from "src/PlaneSoundBinder.sol";
@@ -64,9 +65,12 @@ contract SoundWorldHandler is MainnetPlanes {
 
     mapping(address => uint256) public expectedMintCredit;
     mapping(address => uint256) public expectedBindCredit;
+    mapping(address => uint256) public expectedWalletBalance;
     mapping(address => uint256) public lifetimeBindCredit;
     mapping(address => uint256) public claimedBindCredit;
     mapping(address => uint256) public expectedSoundBalance;
+    mapping(address => address) public operatorFor;
+    mapping(address => bool) public operatorEnabled;
     mapping(uint256 => address) public expectedOwner;
     mapping(uint256 => address) public expectedCreator;
     mapping(uint256 => bytes32) public expectedRecipe;
@@ -82,6 +86,8 @@ contract SoundWorldHandler is MainnetPlanes {
         actors = [address(0x10001), address(0x10002), address(0x10003), address(0x10004), TREASURY, address(receiver)];
         for (uint256 i; i < ACTORS; ++i) {
             vm.deal(actors[i], 100 ether);
+            expectedWalletBalance[actors[i]] = 100 ether;
+            operatorFor[actors[i]] = actors[(i + 1) % ACTORS];
             _seedPlane(art, i + 1, actors[i]);
             _seedPlane(level, i + 1, actors[i]);
             expectedPlaneOwner[address(art)][i + 1] = actors[i];
@@ -121,6 +127,7 @@ contract SoundWorldHandler is MainnetPlanes {
         expectedRecipe[minted] = keccak256(abi.encode(w));
         mintedInputs[minted] = abi.encode(w);
         ++expectedSoundBalance[actor];
+        expectedWalletBalance[actor] -= MINT;
         expectedMintCredit[TREASURY] += MINT;
     }
 
@@ -138,6 +145,36 @@ contract SoundWorldHandler is MainnetPlanes {
             }
         }
         (bool ok,) = _call(caller, address(sound), 0, abi.encodeCall(sound.transferFrom, (from, to, id)));
+        _recordTransfer(ok, id, from, to);
+    }
+
+    // Account-wide grants survive transfers. Every transfer clears a token-specific approval.
+    function toggleSoundOperator(uint256 idSeed) public {
+        address owner = expectedOwner[bound(idSeed, 1, minted)];
+        bool enable = !operatorEnabled[owner];
+        (bool ok,) =
+            _call(owner, address(sound), 0, abi.encodeCall(sound.setApprovalForAll, (operatorFor[owner], enable)));
+        if (!ok) actionFailure = true;
+        else operatorEnabled[owner] = enable;
+    }
+
+    function transferAsOperator(uint256 idSeed, uint256 receiverSeed) public {
+        uint256 id = bound(idSeed, 1, minted);
+        address from = expectedOwner[id];
+        address to = actors[bound(receiverSeed, 0, ACTORS - 1)];
+        address operator = operatorFor[from];
+        bytes memory data = abi.encodeWithSignature("safeTransferFrom(address,address,uint256)", from, to, id);
+        (bool ok, bytes memory reason) = _call(operator, address(sound), 0, data);
+        if (!operatorEnabled[from]) {
+            _expectError(
+                ok, reason, abi.encodeWithSelector(IERC721Errors.ERC721InsufficientApproval.selector, operator, id)
+            );
+            return;
+        }
+        _recordTransfer(ok, id, from, to);
+    }
+
+    function _recordTransfer(bool ok, uint256 id, address from, address to) private {
         if (!ok) {
             actionFailure = true;
             return;
@@ -178,6 +215,7 @@ contract SoundWorldHandler is MainnetPlanes {
             return;
         }
         expectedBinding[plane][planeId] = soundId;
+        expectedWalletBalance[caller] -= BIND;
         _credit(expectedOwner[soundId], 0.0008 ether);
         _credit(expectedCreator[soundId], 0.0001 ether);
         _credit(TREASURY, 0.0001 ether);
@@ -218,6 +256,7 @@ contract SoundWorldHandler is MainnetPlanes {
             actionFailure = true;
         } else {
             if (actor.balance != beforeBalance + credit) actionFailure = true;
+            expectedWalletBalance[actor] += credit;
             if (mintLedger) {
                 expectedMintCredit[actor] = 0;
                 mintPaidOut += credit;

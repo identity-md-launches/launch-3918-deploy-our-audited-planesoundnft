@@ -33,7 +33,62 @@ contract WalletReceiver is IERC721Receiver {
     }
 }
 
-contract SoundWalletGasTest is BinderFixture, WalletGas {
+contract SoundWalletGasTest is BinderFixture, WalletGas, IERC721Receiver {
+    bool private acceptReinvestment;
+
+    function testWalletGasClaimCanFundANewMintAtomically() public {
+        vm.deal(address(this), MINT);
+        uint256 id = sound.mintSoundWorld{value: MINT}(_world(2));
+        // Five fees as holder and composer, then five as composer alone,
+        // earn exactly enough for a new mint with no other ETH in this wallet.
+        for (uint256 i; i < 5; ++i) {
+            _bind(address(art), id);
+        }
+        sound.transferFrom(address(this), HOLDER, id);
+        for (uint256 i; i < 5; ++i) {
+            _bind(address(level), id);
+        }
+        assertEq(address(this).balance, 0);
+        assertEq(binder.pendingWithdrawals(address(this)), MINT);
+
+        bytes32 hash = sound.recipeHash(_world(3));
+        vm.expectRevert(PullPayments.PaymentFailed.selector);
+        binder.claimEarnings();
+        assertEq(binder.pendingWithdrawals(address(this)), MINT);
+        assertEq(address(binder).balance, 10 * BIND);
+        assertEq(sound.totalSupply(), 2);
+        assertFalse(sound.recipeClaimed(hash));
+        assertEq(sound.pendingWithdrawals(TREASURY), 2 * MINT);
+        assertEq(address(sound).balance, 2 * MINT);
+        _claim(HOLDER, 0.004 ether);
+        _claim(TREASURY, 0.001 ether);
+
+        acceptReinvestment = true;
+        assertSameAtWalletGas(address(this), address(binder), abi.encodeCall(binder.claimEarnings, ()));
+        binder.claimEarnings();
+        assertEq(address(this).balance, 0);
+        assertEq(address(binder).balance, 0);
+        assertEq(binder.pendingWithdrawals(address(this)), 0);
+        assertEq(sound.totalSupply(), 3);
+        assertEq(sound.ownerOf(3), address(this));
+        assertEq(sound.creatorOf(3), address(this));
+        assertEq(sound.recipeHashOf(3), hash);
+        assertEq(sound.pendingWithdrawals(TREASURY), 3 * MINT);
+        assertEq(address(sound).balance, 3 * MINT);
+    }
+
+    receive() external payable {
+        require(msg.sender == address(binder));
+        require(binder.pendingWithdrawals(address(this)) == 0);
+        sound.mintSoundWorld{value: msg.value}(_world(3));
+    }
+
+    function onERC721Received(address, address, uint256 id, bytes calldata) external view returns (bytes4) {
+        require(msg.sender == address(sound));
+        if (id == 3 && !acceptReinvestment) revert("decline follow-up mint");
+        return IERC721Receiver.onERC721Received.selector;
+    }
+
     function testWalletGasMintToEOA() public {
         Sound.SoundWorldInput memory w = _world(7);
         assertSameAtWalletGas(HOLDER, address(sound), MINT, abi.encodeCall(sound.mintSoundWorld, (w)));

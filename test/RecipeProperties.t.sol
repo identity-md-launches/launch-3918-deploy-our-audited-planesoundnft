@@ -7,6 +7,52 @@ import {RecipeGenerator} from "./properties/RecipeGenerator.sol";
 
 contract RecipePropertiesTest is RecipeGenerator {
     /// forge-config: default.fuzz.runs = 512
+    function testFuzzLayerOrderUsesDecodedOffsetsAndMelodyLengths(bytes32 seed, uint8 lengthSeed) public {
+        Sound.SoundWorldInput memory w = _world(2);
+        // The two layers differ only by a trailing zero note. Each melody fits
+        // in one storage word, so their lengths distinguish identical packed data.
+        uint256 n = bound(lengthSeed, 1, 31);
+        w.layers[1] = abi.decode(abi.encode(w.layers[0]), (Sound.SoundLayer));
+        w.layers[0].melody = new int8[](n);
+        w.layers[1].melody = new int8[](n + 1);
+        for (uint256 i; i < n; ++i) {
+            w.layers[0].melody[i] = int8(uint8(seed[i]));
+            w.layers[1].melody[i] = w.layers[0].melody[i];
+        }
+        bytes memory original = abi.encode(w);
+        assertEq(_mint(w), 1);
+
+        // Reverse the order by changing just the two relative offsets in the
+        // layers array. Leave the actual layer data in its original order.
+        bytes memory reordered = abi.encode(w);
+        // Tuple offset, nine head words, short name, empty CID, array size.
+        uint256 first = (1 + 9 + 2 + 1 + 1) * 32;
+        for (uint256 i = first; i < first + 32; ++i) {
+            (reordered[i], reordered[i + 32]) = (reordered[i + 32], reordered[i]);
+        }
+        (w.layers[0], w.layers[1]) = (w.layers[1], w.layers[0]);
+        bytes memory canonical = abi.encode(w);
+        assertNotEq(reordered, canonical);
+        assertEq(abi.encode(abi.decode(reordered, (Sound.SoundWorldInput))), canonical);
+        bytes32 hash = keccak256(canonical);
+        assertEq(sound.recipeHash(w), hash);
+        assertFalse(sound.recipeClaimed(hash));
+
+        vm.prank(HOLDER);
+        (bool ok, bytes memory result) =
+            address(sound).call{value: MINT}(bytes.concat(sound.mintSoundWorld.selector, reordered));
+        assertTrue(ok);
+        assertEq(abi.decode(result, (uint256)), 2);
+        assertEq(sound.recipeHashOf(2), hash);
+        assertEq(abi.encode(sound.soundWorld(2)), canonical);
+        assertEq(abi.encode(sound.soundWorld(1)), original);
+        vm.expectRevert(Sound.DuplicateRecipe.selector);
+        _mint(w);
+        assertEq(sound.totalSupply(), 2);
+        assertEq(sound.pendingWithdrawals(TREASURY), 2 * MINT);
+    }
+
+    /// forge-config: default.fuzz.runs = 512
     function testFuzzEveryStoredFieldRoundTrips(bytes32 seed, uint8 layers, uint8 melody) public {
         Sound.SoundWorldInput memory w = _generatedWorld(seed, layers, melody);
         bytes memory encoded = abi.encode(w);
